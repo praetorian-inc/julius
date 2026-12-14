@@ -206,6 +206,8 @@ julius probe https://target.example.com:11434
 julius probe 192.168.1.100:8080
 ```
 
+A target without a scheme is tried over HTTPS first. When it names a port other than 443 and the server there speaks plain HTTP, as Ollama, vLLM and llama.cpp do by default, Julius scans it over `http://` instead. Give the scheme explicitly to skip this check.
+
 ### Multiple Targets
 
 Scan multiple endpoints efficiently:

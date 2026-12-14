@@ -237,3 +237,15 @@ requests:
 	require.NotEmpty(t, probes, "loadProbes should return probes from directory")
 	assert.Equal(t, "test-probe", probes[0].Name)
 }
+
+// Targets typed without a scheme are marked bare so runProbe can check whether
+// they speak plain HTTP; explicit schemes are kept as given.
+func TestNormalizeTargets_MarksBareTargets(t *testing.T) {
+	got := normalizeTargets([]string{"192.168.1.100:8080", "  http://a.example:11434/ ", "", "https://b.example:8443", "c.example"})
+	assert.Equal(t, []scanTarget{
+		{url: "https://192.168.1.100:8080", bare: true},
+		{url: "http://a.example:11434", bare: false},
+		{url: "https://b.example:8443", bare: false},
+		{url: "https://c.example", bare: true},
+	}, got)
+}
