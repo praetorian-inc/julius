@@ -2,8 +2,10 @@ package runner
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/praetorian-inc/julius/pkg/probe"
@@ -111,6 +113,42 @@ func validateProbe(p *types.Probe) []string {
 		// MCP whose endpoint path is not fixed and is discovered upstream (crawler/registry).
 		if len(req.RawMatch) == 0 {
 			errors = append(errors, fmt.Sprintf("request %d: at least one match rule is required", i))
+		}
+	}
+
+	errors = append(errors, validateAugustus(p.Augustus)...)
+
+	return errors
+}
+
+// augustusEnums lists generator config extras that Augustus checks against a
+// fixed set of values. Augustus refuses to build the generator for any other
+// value, so a wrong one breaks every automatic scan of that service: #163
+// shipped transport "streamable-http" and every MCP scan failed. Keep these in
+// step with Augustus internal/generators/mcp/config.go (Transports, Modes).
+var augustusEnums = map[string]map[string][]string{
+	"mcp": {
+		"transport": {"http", "sse", "auto"},
+		"mode":      {"tool_call", "list_tools"},
+	},
+}
+
+func validateAugustus(a *types.AugustusConfig) []string {
+	if a == nil {
+		return nil
+	}
+
+	var errors []string
+	if a.Generator == "" {
+		errors = append(errors, "augustus.generator is required")
+	}
+
+	for _, key := range slices.Sorted(maps.Keys(augustusEnums[a.Generator])) {
+		allowed := augustusEnums[a.Generator][key]
+		value, ok := a.ConfigTemplate.Extra[key]
+		if ok && !slices.Contains(allowed, value) {
+			errors = append(errors, fmt.Sprintf("augustus.config_template.extra.%s must be one of %s for generator %q, got %q",
+				key, strings.Join(allowed, ", "), a.Generator, value))
 		}
 	}
 
