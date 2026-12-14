@@ -44,12 +44,25 @@ func (tw *TableWriter) Write(results []types.Result) error {
 			result.Category,
 			auth,
 			models,
-			result.Error,
+			resultErrors(result),
 		})
 	}
 
 	table.Render()
 	return nil
+}
+
+// resultErrors joins a result's fatal error and its model-listing error for
+// the table's ERROR column, so a failed model listing stays visible.
+func resultErrors(r types.Result) string {
+	var errs []string
+	if r.Error != "" {
+		errs = append(errs, r.Error)
+	}
+	if r.ModelsError != "" {
+		errs = append(errs, r.ModelsError)
+	}
+	return strings.Join(errs, "; ")
 }
 
 type JSONWriter struct {
