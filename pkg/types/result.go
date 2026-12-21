@@ -9,7 +9,13 @@ type Result struct {
 	AuthRequired     bool              `json:"auth_required"`
 	Models           []string          `json:"models,omitempty"`
 	GeneratorConfigs []GeneratorConfig `json:"generator_configs,omitempty"`
-	Error            string            `json:"error,omitempty"`
+	// ModelsError records why the probe's model listing failed (for example
+	// a 401 from an auth-gated endpoint). It does not undo the match: the
+	// service was still identified, so the result is a valid detection.
+	ModelsError string `json:"models_error,omitempty"`
+	// Error is reserved for failures that make the result itself unusable.
+	// A failed model listing is reported in ModelsError, never here.
+	Error string `json:"error,omitempty"`
 }
 
 type OutputWriter interface {
