@@ -3,6 +3,7 @@ package runner
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -43,7 +44,7 @@ Examples:
 }
 
 func runProbe(cmd *cobra.Command, args []string) error {
-	rawTargets, err := loadTargets(args)
+	rawTargets, err := loadTargets(args, os.Stdin)
 	if err != nil {
 		return fmt.Errorf("loading targets: %w", err)
 	}
@@ -140,22 +141,18 @@ func normalizeTargets(raw []string) []scanTarget {
 	return out
 }
 
-func loadTargets(args []string) ([]string, error) {
-	if len(args) == 0 {
-		stat, err := os.Stdin.Stat()
-		if err != nil {
-			return nil, err
+// loadTargets collects targets from every source given: positional arguments,
+// the -f file, and stdin. Stdin is read when "-" is an argument, or when there
+// are no arguments and no -f file and stdin is not a terminal.
+func loadTargets(args []string, stdin *os.File) ([]string, error) {
+	var targets []string
+	readStdin := false
+	for _, arg := range args {
+		if arg == "-" {
+			readStdin = true
+			continue
 		}
-
-		if (stat.Mode() & os.ModeCharDevice) == 0 {
-			return readTargetsFromReader(os.Stdin)
-		}
-
-		return nil, nil
-	}
-
-	if len(args) == 1 && args[0] == "-" {
-		return readTargetsFromReader(os.Stdin)
+		targets = append(targets, arg)
 	}
 
 	if targetsFile != "" {
@@ -165,19 +162,41 @@ func loadTargets(args []string) ([]string, error) {
 		}
 		defer func() { _ = f.Close() }()
 
-		return readTargetsFromReader(f)
+		fileTargets, err := readTargetsFromReader(f)
+		if err != nil {
+			return nil, err
+		}
+		targets = append(targets, fileTargets...)
 	}
 
-	return args, nil
+	if !readStdin && len(args) == 0 && targetsFile == "" {
+		stat, err := stdin.Stat()
+		if err != nil {
+			return nil, err
+		}
+		readStdin = stat.Mode()&os.ModeCharDevice == 0
+	}
+
+	if readStdin {
+		stdinTargets, err := readTargetsFromReader(stdin)
+		if err != nil {
+			return nil, err
+		}
+		targets = append(targets, stdinTargets...)
+	}
+
+	return targets, nil
 }
 
-func readTargetsFromReader(r *os.File) ([]string, error) {
+// readTargetsFromReader reads one target per line, skipping blank lines and
+// lines starting with "#".
+func readTargetsFromReader(r io.Reader) ([]string, error) {
 	var targets []string
 	scanner := bufio.NewScanner(r)
 
 	for scanner.Scan() {
-		line := scanner.Text()
-		if line != "" {
+		line := strings.TrimSpace(scanner.Text())
+		if line != "" && !strings.HasPrefix(line, "#") {
 			targets = append(targets, line)
 		}
 	}

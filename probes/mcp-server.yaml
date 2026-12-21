@@ -143,10 +143,12 @@ requests:
 
 # Augustus: emit the MCP generator config for a detected server so consumers
 # (Guard's augustus capability) can scan it without fabricating one.
+# Augustus names the Streamable HTTP transport "http" (it accepts http, sse or
+# auto); any other value fails generator construction. julius validate checks it.
 augustus:
   generator: mcp
   config_template:
     endpoint: "$TARGET"
     extra:
-      transport: streamable-http
+      transport: http
       mode: list_tools

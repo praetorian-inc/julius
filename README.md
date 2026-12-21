@@ -255,6 +255,17 @@ julius probe -o json https://ollama.example.com | jq '.models'
 }
 ```
 
+If the service is identified but its models can't be listed, for example because the endpoint needs an API key, the result is still a match: the reason goes in `models_error` and `auth_required` shows whether the matched request was refused. `error` is reserved for failures that make the result itself unusable, so tools that consume Julius output can keep every result whose `error` is empty.
+
+```json
+{
+  "target": "https://example.openai.azure.com/openai/models?api-version=2024-10-21",
+  "service": "azure-openai",
+  "auth_required": true,
+  "models_error": "models request returned 401"
+}
+```
+
 ### Advanced Options
 
 ```bash
