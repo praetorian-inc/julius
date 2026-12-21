@@ -33,6 +33,7 @@ jobs:
       contents: read
     outputs:
       has_go: ${{ steps.check.outputs.has_go }}
+      has_probes: ${{ steps.check.outputs.has_probes }}
     steps:
       - id: check
         env:
@@ -57,10 +58,53 @@ jobs:
           else
             echo "has_go=false" >> "$GITHUB_OUTPUT"
           fi
+          # Probe YAML is embedded in the binary and fixtures drive the
+          # per-probe tests, but neither is a Go file.
+          PROBE_RE='^probes/|(^|/)testdata/'
+          if printf '%s\n' "$FILES" | grep -E "$PROBE_RE" | grep -q .; then
+            echo "has_probes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_probes=false" >> "$GITHUB_OUTPUT"
+          fi
 
-  report-required-builds:
+  # The shared go-ci preflight counts only Go files, so a PR that changes only
+  # probes or fixtures skips Lint, Test and Build, and the fixture tests never
+  # run before merge. Probes are embedded in the binary, so run them here.
+  probe-tests:
     needs: detect-go
-    if: github.event_name == 'pull_request' && needs.detect-go.outputs.has_go != 'true'
+    if: github.event_name == 'pull_request' && needs.detect-go.outputs.has_go != 'true' && needs.detect-go.outputs.has_probes == 'true'
+    name: Probe tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Validate probes
+        run: go run ./cmd/julius validate ./probes
+
+      - name: Test
+        run: go test -race ./...
+
+  # Reports the required "ci / Build" names when go-ci skipped its own Build.
+  # It waits for probe-tests: if they fail, the required checks are never
+  # reported and the PR cannot merge, without changing the branch ruleset.
+  report-required-builds:
+    needs: [detect-go, probe-tests]
+    if: >-
+      !cancelled() && github.event_name == 'pull_request'
+      && needs.detect-go.result == 'success'
+      && needs.detect-go.outputs.has_go != 'true'
+      && (needs.probe-tests.result == 'success' || needs.probe-tests.result == 'skipped')
     name: ci / Build (${{ matrix.goos }}, ${{ matrix.goarch }})
     runs-on: ubuntu-24.04
     timeout-minutes: 5
