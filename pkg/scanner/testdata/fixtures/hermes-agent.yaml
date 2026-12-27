@@ -309,3 +309,5 @@ cases:
         headers:
           Content-Type: application/json
         body: '{"status":"ok","platform":"other-service","version":"test-version"}'
+
+# Temporary CI selection check for #184.

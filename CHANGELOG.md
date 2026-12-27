@@ -228,5 +228,3 @@ independently match unrelated sites:
 [0.1.2]: https://github.com/praetorian-inc/julius/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/praetorian-inc/julius/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/praetorian-inc/julius/releases/tag/v0.1.0
-
-<!-- Temporary documentation-only CI check for #184. -->

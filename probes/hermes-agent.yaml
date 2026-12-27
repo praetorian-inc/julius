@@ -102,3 +102,5 @@ requests:
         value: '"object":"hermes.api_server.capabilities"'
       - type: body.contains
         value: '"platform":"hermes-agent"'
+
+# Temporary CI selection check for #184.
