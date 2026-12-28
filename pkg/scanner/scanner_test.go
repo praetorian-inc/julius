@@ -370,28 +370,28 @@ func TestDoRequest_WithBodyAndHeaders(t *testing.T) {
 
 func TestScanWithModels(t *testing.T) {
 	tests := []struct {
-		name           string
-		fingerprint    string
-		modelsResponse string
-		modelsStatus   int
-		expectModels   []string
-		expectError    bool
+		name              string
+		fingerprint       string
+		modelsResponse    string
+		modelsStatus      int
+		expectModels      []string
+		expectModelsError bool
 	}{
 		{
-			name:           "successful models extraction",
-			fingerprint:    `{"models":[{"name":"llama3.2:1b"}]}`,
-			modelsResponse: `{"models":[{"name":"llama3.2:1b"}]}`,
-			modelsStatus:   http.StatusOK,
-			expectModels:   []string{"llama3.2:1b"},
-			expectError:    false,
+			name:              "successful models extraction",
+			fingerprint:       `{"models":[{"name":"llama3.2:1b"}]}`,
+			modelsResponse:    `{"models":[{"name":"llama3.2:1b"}]}`,
+			modelsStatus:      http.StatusOK,
+			expectModels:      []string{"llama3.2:1b"},
+			expectModelsError: false,
 		},
 		{
-			name:           "models fetch fails",
-			fingerprint:    `{"models":[]}`,
-			modelsResponse: "",
-			modelsStatus:   http.StatusUnauthorized,
-			expectModels:   nil,
-			expectError:    true,
+			name:              "models fetch fails",
+			fingerprint:       `{"models":[]}`,
+			modelsResponse:    "",
+			modelsStatus:      http.StatusUnauthorized,
+			expectModels:      nil,
+			expectModelsError: true,
 		},
 	}
 
@@ -442,10 +442,12 @@ func TestScanWithModels(t *testing.T) {
 			assert.Equal(t, "ollama", results[0].Service)
 			assert.Equal(t, tt.expectModels, results[0].Models)
 
-			if tt.expectError {
-				assert.NotEmpty(t, results[0].Error, "expected error")
+			// A failed model listing never sets Error: the match still stands.
+			assert.Empty(t, results[0].Error, "model-listing failure must not set error")
+			if tt.expectModelsError {
+				assert.Contains(t, results[0].ModelsError, "401", "expected models_error")
 			} else {
-				assert.Empty(t, results[0].Error, "expected no error")
+				assert.Empty(t, results[0].ModelsError, "expected no models_error")
 			}
 		})
 	}
