@@ -233,6 +233,55 @@ func TestProbeFixtures(t *testing.T) {
 	}
 }
 
+// TestAuthGatedMatchSurvivesModelsFailure guards the detections of services
+// that match on the auth error of the same path their models fetch uses. The
+// models fetch always fails for them, and that must land in ModelsError, not
+// Error: consumers such as Guard drop any result whose Error is set, which used
+// to make these services vanish entirely.
+func TestAuthGatedMatchSurvivesModelsFailure(t *testing.T) {
+	t.Parallel()
+	probeMap := loadProbeMap(t)
+	fixtures := make(map[string]fixture)
+	for _, fx := range loadFixtures(t) {
+		fixtures[fx.Probe] = fx
+	}
+
+	for _, name := range []string{"azure-openai", "aws-bedrock", "databricks-model-serving"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p, ok := probeMap[name]
+			require.Truef(t, ok, "probe %q not found", name)
+			require.NotNilf(t, p.Models, "probe %q should have a models block", name)
+
+			fx, ok := fixtures[name]
+			require.Truef(t, ok, "fixture for %q not found", name)
+			var positive *fixtureCase
+			for i := range fx.Cases {
+				if fx.Cases[i].Match {
+					positive = &fx.Cases[i]
+					break
+				}
+			}
+			require.NotNilf(t, positive, "fixture for %q has no positive case", name)
+
+			server := httptest.NewServer(positive.handler())
+			defer server.Close()
+
+			s := NewScanner(WithTimeout(5 * time.Second))
+			results := s.Scan(server.URL, []*types.Probe{p}, true)
+			require.Len(t, results, 1)
+
+			r := results[0]
+			assert.Equal(t, name, r.Service)
+			assert.True(t, r.AuthRequired, "auth-gated match should report auth_required")
+			assert.Empty(t, r.Error, "model-listing failure must not set error")
+			assert.NotEmpty(t, r.ModelsError, "model-listing failure should be reported in models_error")
+			assert.Empty(t, r.Models)
+			assert.NotEmpty(t, r.GeneratorConfigs, "augustus configs should still be emitted")
+		})
+	}
+}
+
 // TestEveryProbeHasFixture is the completeness gate: every shipped probe must
 // have a fixture with at least one positive and one negative case. Adding a
 // probe without a fixture fails the build.

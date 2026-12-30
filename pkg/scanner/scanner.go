@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"sort"
@@ -94,15 +95,20 @@ func (s *Scanner) Scan(target string, probes []*types.Probe, augustus bool) []ty
 			}
 
 			if p.Models != nil {
+				// A failed model listing does not undo the match. Auth-gated
+				// services (Azure OpenAI, AWS Bedrock, Databricks) match on the
+				// 401/403 of the same path the models fetch uses, so it always fails
+				// for them; reporting it as Error made consumers drop the result.
 				models, err := s.fetchModels(target, p.Models)
 				if err != nil {
-					result.Error = err.Error()
+					result.ModelsError = err.Error()
 				}
 				result.Models = models
 			}
 
 			if augustus {
-				result.GeneratorConfigs = p.BuildGeneratorConfigs(target, result.Models, result.Metadata)
+				result.GeneratorConfigs = p.BuildGeneratorConfigs(target, result.Models)
+				mergeGeneratorMetadata(result.GeneratorConfigs, result.Metadata)
 			}
 
 			resultsMu.Lock()
@@ -121,6 +127,17 @@ func (s *Scanner) Scan(target string, probes []*types.Probe, augustus bool) []ty
 	})
 
 	return results
+}
+
+func mergeGeneratorMetadata(configs []types.GeneratorConfig, metadata map[string]string) {
+	if len(metadata) == 0 {
+		return
+	}
+	for i := range configs {
+		extra := maps.Clone(metadata)
+		maps.Copy(extra, configs[i].Extra)
+		configs[i].Extra = extra
+	}
 }
 
 type matchResult struct {

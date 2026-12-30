@@ -1,34 +1,26 @@
 package scanner
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/itchyny/gojq"
+	"github.com/tmaxmax/go-sse"
 )
 
-var ansiEscRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
-
-func sanitizeMetadataValue(s string) string {
-	s = ansiEscRe.ReplaceAllString(s, "")
-
-	var b strings.Builder
-	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	s = b.String()
-
-	if len(s) > 256 {
-		s = s[:256]
-	}
-	return s
+// HasScheme reports whether target already names http:// or https://.
+// NormalizeTarget adds https:// to targets without one; callers that want to
+// detect plain-HTTP servers for such targets use Scanner.ResolveScheme.
+func HasScheme(target string) bool {
+	target = strings.TrimSpace(target)
+	return strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://")
 }
 
 func NormalizeTarget(target string) string {
@@ -38,7 +30,7 @@ func NormalizeTarget(target string) string {
 		return ""
 	}
 
-	if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
+	if !HasScheme(target) {
 		target = "https://" + target
 	}
 
@@ -94,54 +86,76 @@ func ExtractPort(target string) int {
 	}
 }
 
-// stripSSEFraming extracts the JSON payload from SSE-framed responses.
-// MCP servers may respond with text/event-stream wrapping a JSON-RPC body
-// in a "data:" line. If no SSE framing is detected, returns body unchanged.
-func stripSSEFraming(body []byte) []byte {
-	lines := strings.Split(string(body), "\n")
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "data:") {
-			payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
-			if len(payload) > 0 && payload[0] == '{' {
-				return []byte(payload)
-			}
+func extractFromBody(body []byte, extracts map[string]string) map[string]string {
+	queries := make(map[string]*gojq.Query, len(extracts))
+	for field, expr := range extracts {
+		if query, err := gojq.Parse(expr); err == nil {
+			queries[field] = query
 		}
 	}
-	return body
-}
-
-func extractFromBody(body []byte, extracts map[string]string) map[string]string {
-	body = stripSSEFraming(body)
-
-	var data any
-	if err := json.Unmarshal(body, &data); err != nil {
+	if len(queries) == 0 {
 		return nil
 	}
 
-	result := make(map[string]string, len(extracts))
-	for field, jqExpr := range extracts {
-		query, err := gojq.Parse(jqExpr)
+	var data any
+	if err := json.Unmarshal(body, &data); err == nil {
+		return extractMetadata(data, queries)
+	}
+
+	for event, err := range sse.Read(bytes.NewReader(body), &sse.ReadConfig{MaxEventSize: len(body)}) {
 		if err != nil {
+			break
+		}
+		var data any
+		if err := json.Unmarshal([]byte(event.Data), &data); err != nil {
 			continue
 		}
-		iter := query.Run(data)
-		v, ok := iter.Next()
+		if metadata := extractMetadata(data, queries); metadata != nil {
+			return metadata
+		}
+	}
+	return nil
+}
+
+func extractMetadata(data any, queries map[string]*gojq.Query) map[string]string {
+	var result map[string]string
+	for field, query := range queries {
+		value, ok := query.Run(data).Next()
 		if !ok {
 			continue
 		}
-		if _, isErr := v.(error); isErr {
+		s, ok := value.(string)
+		if !ok {
 			continue
 		}
-		if s, ok := v.(string); ok && s != "" {
-			result[field] = sanitizeMetadataValue(s)
+		s = sanitizeMetadataValue(s)
+		if s == "" {
+			continue
 		}
-	}
-
-	if len(result) == 0 {
-		return nil
+		if result == nil {
+			result = make(map[string]string, len(queries))
+		}
+		result[field] = s
 	}
 	return result
+}
+
+const maxMetadataBytes = 256
+
+var ansiEscRe = regexp.MustCompile(`(?:\x1b\[|\x{009b})[0-?]*[ -/]*[@-~]`)
+
+func sanitizeMetadataValue(s string) string {
+	var sanitized strings.Builder
+	for _, r := range ansiEscRe.ReplaceAllString(s, "") {
+		if unicode.IsControl(r) {
+			continue
+		}
+		if sanitized.Len()+utf8.RuneLen(r) > maxMetadataBytes {
+			break
+		}
+		sanitized.WriteRune(r)
+	}
+	return sanitized.String()
 }
 
 func extractModels(body []byte, jqExpr string) ([]string, error) {

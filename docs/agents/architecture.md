@@ -75,6 +75,10 @@ Probes in `probes/` define service detection. Key fields:
   match rule. An empty `path` is allowed and sends the request to the target
   URL exactly as supplied.
 - `models` - Optional JQ extraction config for model discovery
+- `extract` - Optional map of metadata names to JQ expressions. Julius evaluates
+  these against the matched response without sending another request. With
+  `require: all`, extraction uses the first request's response. For an SSE
+  body, Julius uses the first complete JSON event that yields metadata.
 - `augustus` - Optional generator config for downstream tooling
 
 `CONTRIBUTING.md` § "Probe Reference" documents the remaining fields

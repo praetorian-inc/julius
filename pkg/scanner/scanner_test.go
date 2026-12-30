@@ -19,6 +19,46 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMergeGeneratorMetadata(t *testing.T) {
+	configs := []types.GeneratorConfig{
+		{Extra: map[string]string{"mode": "explicit", "preset": "kept"}},
+		{},
+	}
+	mergeGeneratorMetadata(configs, nil)
+	assert.Equal(t, map[string]string{"mode": "explicit", "preset": "kept"}, configs[0].Extra)
+	assert.Nil(t, configs[1].Extra)
+
+	metadata := map[string]string{"mode": "extracted", "protocol_version": "2025-06-18"}
+	mergeGeneratorMetadata(configs, metadata)
+	assert.Equal(t, map[string]string{"mode": "explicit", "preset": "kept", "protocol_version": "2025-06-18"}, configs[0].Extra)
+	assert.Equal(t, map[string]string{"mode": "extracted", "protocol_version": "2025-06-18"}, configs[1].Extra)
+
+	configs[1].Extra["mode"] = "updated"
+	assert.Equal(t, "extracted", metadata["mode"])
+}
+
+func TestScan_MCPStreamMetadata(t *testing.T) {
+	p := loadProbeMap(t)["mcp-server"]
+	require.NotNil(t, p)
+	fixture := fixtureCase{Responses: map[string]fixtureResponseSet{
+		"/": {{
+			Method:       http.MethodPost,
+			RequestMatch: &fixtureRequestMatch{BodyContains: `"method":"initialize"`},
+			Headers:      map[string]string{"Content-Type": "text/event-stream"},
+			Body: "data: {\"jsonrpc\":\"2.0\",\"id\":1,\n" +
+				"data: \"result\":{\"protocolVersion\":\"2025-06-18\",\"serverInfo\":{\"name\":\"test\"}}}\n\n",
+		}},
+	}}
+	server := httptest.NewServer(fixture.handler())
+	defer server.Close()
+
+	results := NewScanner().Scan(server.URL, []*types.Probe{p}, true)
+	require.Len(t, results, 1)
+	assert.Equal(t, map[string]string{"protocol_version": "2025-06-18"}, results[0].Metadata)
+	require.Len(t, results[0].GeneratorConfigs, 1)
+	assert.Equal(t, "2025-06-18", results[0].GeneratorConfigs[0].Extra["protocol_version"])
+}
+
 func TestNewScanner(t *testing.T) {
 	timeout := 5 * time.Second
 	s := NewScanner(WithTimeout(timeout))
@@ -370,28 +410,28 @@ func TestDoRequest_WithBodyAndHeaders(t *testing.T) {
 
 func TestScanWithModels(t *testing.T) {
 	tests := []struct {
-		name           string
-		fingerprint    string
-		modelsResponse string
-		modelsStatus   int
-		expectModels   []string
-		expectError    bool
+		name              string
+		fingerprint       string
+		modelsResponse    string
+		modelsStatus      int
+		expectModels      []string
+		expectModelsError bool
 	}{
 		{
-			name:           "successful models extraction",
-			fingerprint:    `{"models":[{"name":"llama3.2:1b"}]}`,
-			modelsResponse: `{"models":[{"name":"llama3.2:1b"}]}`,
-			modelsStatus:   http.StatusOK,
-			expectModels:   []string{"llama3.2:1b"},
-			expectError:    false,
+			name:              "successful models extraction",
+			fingerprint:       `{"models":[{"name":"llama3.2:1b"}]}`,
+			modelsResponse:    `{"models":[{"name":"llama3.2:1b"}]}`,
+			modelsStatus:      http.StatusOK,
+			expectModels:      []string{"llama3.2:1b"},
+			expectModelsError: false,
 		},
 		{
-			name:           "models fetch fails",
-			fingerprint:    `{"models":[]}`,
-			modelsResponse: "",
-			modelsStatus:   http.StatusUnauthorized,
-			expectModels:   nil,
-			expectError:    true,
+			name:              "models fetch fails",
+			fingerprint:       `{"models":[]}`,
+			modelsResponse:    "",
+			modelsStatus:      http.StatusUnauthorized,
+			expectModels:      nil,
+			expectModelsError: true,
 		},
 	}
 
@@ -442,10 +482,12 @@ func TestScanWithModels(t *testing.T) {
 			assert.Equal(t, "ollama", results[0].Service)
 			assert.Equal(t, tt.expectModels, results[0].Models)
 
-			if tt.expectError {
-				assert.NotEmpty(t, results[0].Error, "expected error")
+			// A failed model listing never sets Error: the match still stands.
+			assert.Empty(t, results[0].Error, "model-listing failure must not set error")
+			if tt.expectModelsError {
+				assert.Contains(t, results[0].ModelsError, "401", "expected models_error")
 			} else {
-				assert.Empty(t, results[0].Error, "expected no error")
+				assert.Empty(t, results[0].ModelsError, "expected no models_error")
 			}
 		})
 	}

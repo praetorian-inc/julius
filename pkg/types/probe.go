@@ -40,38 +40,22 @@ func (p *Probe) GetSpecificity() int {
 	return p.Specificity
 }
 
-func (p *Probe) BuildGeneratorConfigs(target string, models []string, metadata map[string]string) []GeneratorConfig {
+func (p *Probe) BuildGeneratorConfigs(target string, models []string) []GeneratorConfig {
 	if p.Augustus == nil {
 		return nil
 	}
 
 	if len(models) == 0 {
 		config := resolveGeneratorConfig(p.Augustus.ConfigTemplate, p.Augustus.Generator, target, "")
-		mergeMetadataIntoExtra(&config, metadata)
 		return []GeneratorConfig{config}
 	}
 
 	configs := make([]GeneratorConfig, 0, len(models))
 	for _, model := range models {
 		config := resolveGeneratorConfig(p.Augustus.ConfigTemplate, p.Augustus.Generator, target, model)
-		mergeMetadataIntoExtra(&config, metadata)
 		configs = append(configs, config)
 	}
 	return configs
-}
-
-func mergeMetadataIntoExtra(config *GeneratorConfig, metadata map[string]string) {
-	if len(metadata) == 0 {
-		return
-	}
-	if config.Extra == nil {
-		config.Extra = make(map[string]string, len(metadata))
-	}
-	for k, v := range metadata {
-		if _, exists := config.Extra[k]; !exists {
-			config.Extra[k] = v
-		}
-	}
 }
 
 func resolveGeneratorConfig(cfg GeneratorConfig, genType, target, model string) GeneratorConfig {

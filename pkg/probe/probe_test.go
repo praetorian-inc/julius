@@ -65,12 +65,12 @@ func TestEmbeddedMCPServerProbe_EmitsAugustusConfig(t *testing.T) {
 	}
 	require.NotNil(t, mcp, "mcp-server probe must be embedded")
 
-	configs := mcp.BuildGeneratorConfigs("http://host:9099/mcp", nil, nil)
+	configs := mcp.BuildGeneratorConfigs("http://host:9099/mcp", nil)
 	require.Len(t, configs, 1, "the augustus: section must emit exactly one generator config")
 	gc := configs[0]
 	assert.Equal(t, "mcp", gc.Type, "Type is populated from augustus.generator")
 	assert.Equal(t, "http://host:9099/mcp", gc.Endpoint, "$TARGET resolved to the target")
-	assert.Equal(t, map[string]string{"transport": "streamable-http", "mode": "list_tools"}, gc.Extra,
+	assert.Equal(t, map[string]string{"transport": "http", "mode": "list_tools"}, gc.Extra,
 		"the transport/mode extras ship verbatim")
 }
 

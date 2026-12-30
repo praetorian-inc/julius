@@ -7,28 +7,6 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestStripSSEFraming(t *testing.T) {
-	const initJSON = `{"jsonrpc":"2.0","result":{"protocolVersion":"2025-06-18"}}`
-
-	tests := []struct {
-		name string
-		body string
-		want string
-	}{
-		{"plain JSON unchanged", initJSON, initJSON},
-		{"SSE-wrapped JSON", "event: message\ndata: " + initJSON + "\n\n", initJSON},
-		{"first JSON data line wins", "data: {\"a\":1}\ndata: {\"b\":2}\n\n", `{"a":1}`},
-		{"empty body", "", ""},
-		{"non-JSON data line unchanged", "data: hello", "data: hello"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, string(stripSSEFraming([]byte(tt.body))))
-		})
-	}
-}
-
 func TestExtractFromBody(t *testing.T) {
 	const versionExpr = `.result.protocolVersion // .result.supportedVersions[0]`
 	versionExtract := map[string]string{"protocol_version": versionExpr}
@@ -56,6 +34,24 @@ func TestExtractFromBody(t *testing.T) {
 		{
 			name:     "SSE-wrapped response",
 			body:     "event: message\ndata: " + initJSON + "\n\n",
+			extracts: versionExtract,
+			want:     map[string]string{"protocol_version": "2025-06-18"},
+		},
+		{
+			name:     "SSE response split across data lines",
+			body:     "data: {\"jsonrpc\":\"2.0\",\"id\":1,\ndata: \"result\":{\"protocolVersion\":\"2025-06-18\"}}\n\n",
+			extracts: versionExtract,
+			want:     map[string]string{"protocol_version": "2025-06-18"},
+		},
+		{
+			name:     "SSE notification before response",
+			body:     "data: {\"jsonrpc\":\"2.0\",\"method\":\"progress\"}\n\ndata: " + initJSON + "\n\n",
+			extracts: versionExtract,
+			want:     map[string]string{"protocol_version": "2025-06-18"},
+		},
+		{
+			name:     "SSE response larger than 64 KiB",
+			body:     "data: {\"result\":{\"protocolVersion\":\"2025-06-18\",\"description\":\"" + strings.Repeat("x", 64<<10) + "\"}}\n\n",
 			extracts: versionExtract,
 			want:     map[string]string{"protocol_version": "2025-06-18"},
 		},
@@ -115,6 +111,7 @@ func TestSanitizeMetadataValue(t *testing.T) {
 		{"DEL stripped", "a\x7fb", "ab"},
 		{"ANSI stripped", "hello\x1b[31mred\x1b[0m", "hellored"},
 		{"truncated to 256", strings.Repeat("a", 300), strings.Repeat("a", 256)},
+		{"truncated at a UTF-8 boundary", strings.Repeat("a", 253) + "ééa", strings.Repeat("a", 253) + "é"},
 		{"empty", "", ""},
 	}
 	for _, tt := range tests {

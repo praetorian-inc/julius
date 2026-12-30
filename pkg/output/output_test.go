@@ -390,6 +390,19 @@ func TestTableWriterModelsAndError(t *testing.T) {
 			expectInOutput: []string{"ERROR", "401 unauthorized"},
 		},
 		{
+			name: "with models error",
+			result: types.Result{
+				Target:         "https://example.com",
+				Service:        "azure-openai",
+				MatchedRequest: "/openai/models",
+				Category:       "cloud-managed",
+				Specificity:    92,
+				AuthRequired:   true,
+				ModelsError:    "models request returned 401",
+			},
+			expectInOutput: []string{"ERROR", "models request returned 401", "required"},
+		},
+		{
 			name: "empty models and error",
 			result: types.Result{
 				Target:         "https://example.com",
