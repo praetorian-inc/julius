@@ -3,6 +3,7 @@ package runner
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -31,6 +32,9 @@ Targets can be specified in three ways:
   2. From a file: julius probe -f targets.txt
   3. From stdin: cat targets.txt | julius probe -
 
+A target without a scheme is tried over HTTPS. If it names a port other than
+443 and the server there speaks plain HTTP, http:// is used instead.
+
 Examples:
   julius probe https://api.example.com
   julius probe -f targets.txt
@@ -40,13 +44,13 @@ Examples:
 }
 
 func runProbe(cmd *cobra.Command, args []string) error {
-	targets, err := loadTargets(args)
+	rawTargets, err := loadTargets(args, os.Stdin)
 	if err != nil {
 		return fmt.Errorf("loading targets: %w", err)
 	}
 
 	// Normalize all targets (trim whitespace, remove trailing slashes, add scheme if missing)
-	targets = scanner.NormalizeTargets(targets)
+	targets := normalizeTargets(rawTargets)
 
 	if len(targets) == 0 {
 		return fmt.Errorf("no targets specified. Use --help for usage information")
@@ -90,7 +94,12 @@ func runProbe(cmd *cobra.Command, args []string) error {
 
 	var allResults []types.Result
 
-	for _, target := range targets {
+	for _, t := range targets {
+		target := t.url
+		if t.bare {
+			// A bare host:port may be a plain-HTTP server; check once per target.
+			target = s.ResolveScheme(target)
+		}
 		targetPort := scanner.ExtractPort(target)
 		sortedProbes := probe.SortProbesByPortHint(loadedProbes, targetPort)
 
@@ -114,22 +123,36 @@ func runProbe(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func loadTargets(args []string) ([]string, error) {
-	if len(args) == 0 {
-		stat, err := os.Stdin.Stat()
-		if err != nil {
-			return nil, err
-		}
+// scanTarget is a normalized target, remembering whether the user gave a scheme.
+type scanTarget struct {
+	url  string
+	bare bool // no http:// or https:// given; https:// was assumed
+}
 
-		if (stat.Mode() & os.ModeCharDevice) == 0 {
-			return readTargetsFromReader(os.Stdin)
+func normalizeTargets(raw []string) []scanTarget {
+	var out []scanTarget
+	for _, t := range raw {
+		n := scanner.NormalizeTarget(t)
+		if n == "" {
+			continue
 		}
-
-		return nil, nil
+		out = append(out, scanTarget{url: n, bare: !scanner.HasScheme(t)})
 	}
+	return out
+}
 
-	if len(args) == 1 && args[0] == "-" {
-		return readTargetsFromReader(os.Stdin)
+// loadTargets collects targets from every source given: positional arguments,
+// the -f file, and stdin. Stdin is read when "-" is an argument, or when there
+// are no arguments and no -f file and stdin is not a terminal.
+func loadTargets(args []string, stdin *os.File) ([]string, error) {
+	var targets []string
+	readStdin := false
+	for _, arg := range args {
+		if arg == "-" {
+			readStdin = true
+			continue
+		}
+		targets = append(targets, arg)
 	}
 
 	if targetsFile != "" {
@@ -139,19 +162,41 @@ func loadTargets(args []string) ([]string, error) {
 		}
 		defer func() { _ = f.Close() }()
 
-		return readTargetsFromReader(f)
+		fileTargets, err := readTargetsFromReader(f)
+		if err != nil {
+			return nil, err
+		}
+		targets = append(targets, fileTargets...)
 	}
 
-	return args, nil
+	if !readStdin && len(args) == 0 && targetsFile == "" {
+		stat, err := stdin.Stat()
+		if err != nil {
+			return nil, err
+		}
+		readStdin = stat.Mode()&os.ModeCharDevice == 0
+	}
+
+	if readStdin {
+		stdinTargets, err := readTargetsFromReader(stdin)
+		if err != nil {
+			return nil, err
+		}
+		targets = append(targets, stdinTargets...)
+	}
+
+	return targets, nil
 }
 
-func readTargetsFromReader(r *os.File) ([]string, error) {
+// readTargetsFromReader reads one target per line, skipping blank lines and
+// lines starting with "#".
+func readTargetsFromReader(r io.Reader) ([]string, error) {
 	var targets []string
 	scanner := bufio.NewScanner(r)
 
 	for scanner.Scan() {
-		line := scanner.Text()
-		if line != "" {
+		line := strings.TrimSpace(scanner.Text())
+		if line != "" && !strings.HasPrefix(line, "#") {
 			targets = append(targets, line)
 		}
 	}

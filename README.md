@@ -206,6 +206,8 @@ julius probe https://target.example.com:11434
 julius probe 192.168.1.100:8080
 ```
 
+A target without a scheme is tried over HTTPS first. When it names a port other than 443 and the server there speaks plain HTTP, as Ollama, vLLM and llama.cpp do by default, Julius scans it over `http://` instead. Give the scheme explicitly to skip this check.
+
 ### Multiple Targets
 
 Scan multiple endpoints efficiently:
@@ -250,6 +252,17 @@ julius probe -o json https://ollama.example.com | jq '.models'
   "target": "https://ollama.example.com",
   "service": "ollama",
   "models": ["llama2", "mistral", "codellama"]
+}
+```
+
+If the service is identified but its models can't be listed, for example because the endpoint needs an API key, the result is still a match: the reason goes in `models_error` and `auth_required` shows whether the matched request was refused. `error` is reserved for failures that make the result itself unusable, so tools that consume Julius output can keep every result whose `error` is empty.
+
+```json
+{
+  "target": "https://example.openai.azure.com/openai/models?api-version=2024-10-21",
+  "service": "azure-openai",
+  "auth_required": true,
+  "models_error": "models request returned 401"
 }
 ```
 
