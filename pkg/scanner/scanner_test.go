@@ -20,6 +20,46 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMergeGeneratorMetadata(t *testing.T) {
+	configs := []types.GeneratorConfig{
+		{Extra: map[string]string{"mode": "explicit", "preset": "kept"}},
+		{},
+	}
+	mergeGeneratorMetadata(configs, nil)
+	assert.Equal(t, map[string]string{"mode": "explicit", "preset": "kept"}, configs[0].Extra)
+	assert.Nil(t, configs[1].Extra)
+
+	metadata := map[string]string{"mode": "extracted", "protocol_version": "2025-06-18"}
+	mergeGeneratorMetadata(configs, metadata)
+	assert.Equal(t, map[string]string{"mode": "explicit", "preset": "kept", "protocol_version": "2025-06-18"}, configs[0].Extra)
+	assert.Equal(t, map[string]string{"mode": "extracted", "protocol_version": "2025-06-18"}, configs[1].Extra)
+
+	configs[1].Extra["mode"] = "updated"
+	assert.Equal(t, "extracted", metadata["mode"])
+}
+
+func TestScan_MCPStreamMetadata(t *testing.T) {
+	p := loadProbeMap(t)["mcp-server"]
+	require.NotNil(t, p)
+	fixture := fixtureCase{Responses: map[string]fixtureResponseSet{
+		"/": {{
+			Method:       http.MethodPost,
+			RequestMatch: &fixtureRequestMatch{BodyContains: `"method":"initialize"`},
+			Headers:      map[string]string{"Content-Type": "text/event-stream"},
+			Body: "data: {\"jsonrpc\":\"2.0\",\"id\":1,\n" +
+				"data: \"result\":{\"protocolVersion\":\"2025-06-18\",\"serverInfo\":{\"name\":\"test\"}}}\n\n",
+		}},
+	}}
+	server := httptest.NewServer(fixture.handler())
+	defer server.Close()
+
+	results := NewScanner().Scan(server.URL, []*types.Probe{p}, true)
+	require.Len(t, results, 1)
+	assert.Equal(t, map[string]string{"protocol_version": "2025-06-18"}, results[0].Metadata)
+	require.Len(t, results[0].GeneratorConfigs, 1)
+	assert.Equal(t, "2025-06-18", results[0].GeneratorConfigs[0].Extra["protocol_version"])
+}
+
 func TestScanner_ConfiguredHeaderRedirects(t *testing.T) {
 	var foreignRequests atomic.Int32
 	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

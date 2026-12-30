@@ -1,13 +1,18 @@
 package scanner
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/itchyny/gojq"
+	"github.com/tmaxmax/go-sse"
 )
 
 // HasScheme reports whether target already names http:// or https://.
@@ -82,6 +87,78 @@ func portForURL(u *url.URL) int {
 	default:
 		return 0
 	}
+}
+
+func extractFromBody(body []byte, extracts map[string]string) map[string]string {
+	queries := make(map[string]*gojq.Query, len(extracts))
+	for field, expr := range extracts {
+		if query, err := gojq.Parse(expr); err == nil {
+			queries[field] = query
+		}
+	}
+	if len(queries) == 0 {
+		return nil
+	}
+
+	var data any
+	if err := json.Unmarshal(body, &data); err == nil {
+		return extractMetadata(data, queries)
+	}
+
+	for event, err := range sse.Read(bytes.NewReader(body), &sse.ReadConfig{MaxEventSize: len(body)}) {
+		if err != nil {
+			break
+		}
+		var data any
+		if err := json.Unmarshal([]byte(event.Data), &data); err != nil {
+			continue
+		}
+		if metadata := extractMetadata(data, queries); metadata != nil {
+			return metadata
+		}
+	}
+	return nil
+}
+
+func extractMetadata(data any, queries map[string]*gojq.Query) map[string]string {
+	var result map[string]string
+	for field, query := range queries {
+		value, ok := query.Run(data).Next()
+		if !ok {
+			continue
+		}
+		s, ok := value.(string)
+		if !ok {
+			continue
+		}
+		s = sanitizeMetadataValue(s)
+		if s == "" {
+			continue
+		}
+		if result == nil {
+			result = make(map[string]string, len(queries))
+		}
+		result[field] = s
+	}
+	return result
+}
+
+const maxMetadataBytes = 256
+
+var ansiEscRe = regexp.MustCompile(`(?:\x1b\[|\x{009b})[0-?]*[ -/]*[@-~]`)
+
+func sanitizeMetadataValue(s string) string {
+	var sanitized strings.Builder
+	for _, r := range ansiEscRe.ReplaceAllString(s, "") {
+		if unicode.IsControl(r) {
+			continue
+		}
+		if sanitized.Len()+utf8.RuneLen(r) > maxMetadataBytes {
+			break
+		}
+		sanitized.WriteRune(r)
+	}
+	return sanitized.String()
 }
 
 func extractModels(body []byte, jqExpr string) ([]string, error) {

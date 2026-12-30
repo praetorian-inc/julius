@@ -16,16 +16,17 @@ const (
 )
 
 type Probe struct {
-	Name        string          `yaml:"name"`
-	Description string          `yaml:"description"`
-	Category    string          `yaml:"category"`
-	PortHint    int             `yaml:"port_hint"`
-	Specificity int             `yaml:"specificity"`       // 1-100, 0 treated as default (50)
-	Require     string          `yaml:"require,omitempty"` // "any" (default) or "all"
-	APIDocs     string          `yaml:"api_docs"`
-	Requests    []Request       `yaml:"requests"`
-	Models      *ModelsConfig   `yaml:"models,omitempty"`
-	Augustus    *AugustusConfig `yaml:"augustus,omitempty"`
+	Name        string            `yaml:"name"`
+	Description string            `yaml:"description"`
+	Category    string            `yaml:"category"`
+	PortHint    int               `yaml:"port_hint"`
+	Specificity int               `yaml:"specificity"`       // 1-100, 0 treated as default (50)
+	Require     string            `yaml:"require,omitempty"` // "any" (default) or "all"
+	Extract     map[string]string `yaml:"extract,omitempty"`
+	APIDocs     string            `yaml:"api_docs"`
+	Requests    []Request         `yaml:"requests"`
+	Models      *ModelsConfig     `yaml:"models,omitempty"`
+	Augustus    *AugustusConfig   `yaml:"augustus,omitempty"`
 }
 
 func (p *Probe) RequiresAll() bool {
