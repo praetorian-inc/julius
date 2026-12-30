@@ -1,0 +1,20 @@
+name: Leaderboard Backfill
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_numbers:
+        description: "PR numbers to replay (comma- or space-separated)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+  id-token: write
+
+jobs:
+  backfill:
+    uses: praetorian-inc/public-workflows/.github/workflows/leaderboard-backfill.yml@6c715ccf351a09bfcb916aede4c542e437e5f31d # v2.17.0
+    with:
+      pr_numbers: ${{ inputs.pr_numbers }}
