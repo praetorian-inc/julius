@@ -10,6 +10,14 @@ import (
 	"github.com/itchyny/gojq"
 )
 
+// HasScheme reports whether target already names http:// or https://.
+// NormalizeTarget adds https:// to targets without one; callers that want to
+// detect plain-HTTP servers for such targets use Scanner.ResolveScheme.
+func HasScheme(target string) bool {
+	target = strings.TrimSpace(target)
+	return strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://")
+}
+
 func NormalizeTarget(target string) string {
 	target = strings.TrimSpace(target)
 
@@ -17,7 +25,7 @@ func NormalizeTarget(target string) string {
 		return ""
 	}
 
-	if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
+	if !HasScheme(target) {
 		target = "https://" + target
 	}
 
