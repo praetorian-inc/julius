@@ -66,7 +66,10 @@ func ExtractPort(target string) int {
 	if err != nil {
 		return 0
 	}
+	return portForURL(u)
+}
 
+func portForURL(u *url.URL) int {
 	port := u.Port()
 	if port != "" {
 		p, err := strconv.Atoi(port)

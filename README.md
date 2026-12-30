@@ -208,6 +208,8 @@ julius probe 192.168.1.100:8080
 
 A target without a scheme is tried over HTTPS first. When it names a port other than 443 and the server there speaks plain HTTP, as Ollama, vLLM and llama.cpp do by default, Julius scans it over `http://` instead. Give the scheme explicitly to skip this check.
 
+Requests with headers configured through `--header` or a probe definition follow redirects only when the scheme, host, port, and proxy route stay the same. When any of those change, Julius uses the original redirect response. This also applies to model discovery. Use the final HTTPS URL directly when an authenticated endpoint upgrades HTTP to HTTPS.
+
 ### Multiple Targets
 
 Scan multiple endpoints efficiently:

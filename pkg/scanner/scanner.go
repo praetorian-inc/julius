@@ -7,12 +7,15 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"golang.org/x/net/http/httpguts"
+	"golang.org/x/net/idna"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
 
@@ -42,10 +45,91 @@ func NewScanner(opts ...Option) *Scanner {
 		concurrency:     DefaultConcurrency,
 		maxResponseSize: DefaultMaxResponseSize,
 	}
+	s.client.CheckRedirect = s.sameOriginRedirect
 	for _, opt := range opts {
 		opt(s)
 	}
 	return s
+}
+
+func (s *Scanner) sameOriginRedirect(req *http.Request, via []*http.Request) error {
+	origin := via[0]
+	if len(origin.Header) > 0 && (!sameOrigin(origin.URL, req.URL) || !s.sameProxyRoute(origin, req)) {
+		return http.ErrUseLastResponse
+	}
+	if len(via) >= 10 {
+		return fmt.Errorf("stopped after 10 redirects")
+	}
+	return nil
+}
+
+func (s *Scanner) sameProxyRoute(a, b *http.Request) bool {
+	if a.URL.Host == b.URL.Host {
+		return true
+	}
+	roundTripper := s.client.Transport
+	if roundTripper == nil {
+		roundTripper = http.DefaultTransport
+	}
+	transport, ok := roundTripper.(*http.Transport)
+	if !ok || transport == nil {
+		return false
+	}
+	if transport.Proxy == nil {
+		return true
+	}
+	first, err := transport.Proxy(a)
+	if err != nil {
+		return false
+	}
+	next, err := transport.Proxy(b)
+	if err != nil {
+		return false
+	}
+	if first == nil || next == nil {
+		return first == next
+	}
+	return first.String() == next.String()
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	port := portForURL(a)
+	if a.Scheme != b.Scheme || port < 1 || port > 65535 || port != portForURL(b) {
+		return false
+	}
+	if a.Host == b.Host {
+		return a.Hostname() != ""
+	}
+	host := canonicalHostname(a)
+	return host.dial != "" && host == canonicalHostname(b)
+}
+
+type originHostname struct {
+	dial      string
+	authority string
+}
+
+func canonicalHostname(u *url.URL) originHostname {
+	host := u.Hostname()
+	if addr, err := netip.ParseAddr(host); err == nil {
+		ip := addr.String()
+		return originHostname{dial: ip, authority: ip}
+	}
+	if strings.HasPrefix(u.Host, "[") {
+		return originHostname{}
+	}
+	authority, err := httpguts.PunycodeHostPort(host)
+	if err != nil {
+		return originHostname{}
+	}
+	dial := authority
+	if authority != host {
+		dial, err = idna.Lookup.ToASCII(host)
+		if err != nil {
+			return originHostname{}
+		}
+	}
+	return originHostname{dial: strings.ToLower(dial), authority: strings.ToLower(authority)}
 }
 
 func (s *Scanner) ScanAll(targets []string, probes []*types.Probe, augustus bool) []types.Result {
