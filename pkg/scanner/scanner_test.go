@@ -20,93 +20,147 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestScanner_AuthenticatedRedirects(t *testing.T) {
+func TestScanner_ConfiguredHeaderRedirects(t *testing.T) {
+	var foreignRequests atomic.Int32
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		foreignRequests.Add(1)
+		_, _ = io.WriteString(w, `{"data":[{"id":"model-1"}]}`)
+	}))
+	t.Cleanup(foreign.Close)
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/same":
+			http.Redirect(w, r, "/final", http.StatusFound)
+		case "/final":
+			_, _ = io.WriteString(w, r.Header.Get("Accept"))
+		default:
+			http.Redirect(w, r, foreign.URL, http.StatusFound)
+		}
+	}))
+	t.Cleanup(origin.Close)
+
+	headers := map[string]string{"Accept": "application/json"}
 	for _, tc := range []struct {
-		name          string
-		authenticated bool
-		foreign       bool
-		wantError     bool
+		name            string
+		path            string
+		globalHeaders   map[string]string
+		probeHeaders    map[string]string
+		wantStatus      int
+		wantForeign     int32
+		wantFinalHeader string
 	}{
-		{"same origin authenticated", true, false, false},
-		{"foreign origin authenticated", true, true, true},
-		{"foreign origin anonymous", false, true, false},
+		{"same origin with headers", "/same", headers, nil, http.StatusOK, 0, "application/json"},
+		{"foreign origin with global headers", "/foreign", headers, nil, http.StatusFound, 0, ""},
+		{"foreign origin with probe headers", "/foreign", nil, headers, http.StatusFound, 0, ""},
+		{"foreign origin without headers", "/foreign", nil, nil, http.StatusOK, 1, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var foreignRequests atomic.Int32
-			foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				foreignRequests.Add(1)
-				w.WriteHeader(http.StatusOK)
-			}))
-			defer foreign.Close()
-
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if tc.authenticated {
-					assert.Equal(t, "secret", r.Header.Get("X-API-Key"))
-					assert.Equal(t, "session=test", r.Header.Get("Cookie"))
-				}
-				if r.URL.Path == "/final" {
-					w.WriteHeader(http.StatusOK)
-					return
-				}
-				target := "/final"
-				if tc.foreign {
-					target = foreign.URL
-				}
-				http.Redirect(w, r, target, http.StatusFound)
-			}))
-			defer server.Close()
-
-			var headers map[string]string
-			if tc.authenticated {
-				headers = map[string]string{"X-API-Key": "secret", "Cookie": "session=test"}
-			}
-			s := NewScanner(WithHeaders(headers))
-			_, _, err := s.doHTTPRequest(server.URL, http.MethodGet, "/", "", nil)
-
-			if tc.wantError {
-				require.ErrorContains(t, err, "cross-origin")
-				assert.Zero(t, foreignRequests.Load(), "credentials must not reach the foreign server")
-			} else {
-				require.NoError(t, err)
-				if tc.foreign {
-					assert.Equal(t, int32(1), foreignRequests.Load())
-				}
+			before := foreignRequests.Load()
+			scanner := NewScanner(WithHeaders(tc.globalHeaders))
+			resp, body, err := scanner.doHTTPRequest(origin.URL, http.MethodGet, tc.path, "", tc.probeHeaders)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantStatus, resp.StatusCode)
+			assert.Equal(t, tc.wantForeign, foreignRequests.Load()-before)
+			if tc.wantFinalHeader != "" {
+				assert.Equal(t, tc.wantFinalHeader, string(body))
 			}
 		})
 	}
+
+	t.Run("foreign origin with model headers", func(t *testing.T) {
+		before := foreignRequests.Load()
+		scanner := NewScanner()
+		_, err := scanner.fetchModels(origin.URL, &types.ModelsConfig{
+			Path:    "/models",
+			Headers: headers,
+			Extract: ".data[].id",
+		})
+		require.EqualError(t, err, "models request returned 302")
+		assert.Equal(t, before, foreignRequests.Load())
+	})
 }
 
 func TestSameOriginRedirect(t *testing.T) {
-	origin, err := http.NewRequest(http.MethodGet, "https://example.com/start", nil)
-	require.NoError(t, err)
-
+	scanner := NewScanner(func(s *Scanner) {
+		s.client.Transport = &http.Transport{}
+	})
 	for _, tc := range []struct {
-		url     string
-		allowed bool
+		name   string
+		origin string
+		next   string
+		stop   bool
 	}{
-		{"https://example.com/next", true},
-		{"https://EXAMPLE.COM:443/next", true},
-		{"https://example.com:8443/next", false},
-		{"https://other.example.com/next", false},
-		{"http://example.com/next", false},
+		{"same host", "https://example.com", "https://example.com/next", false},
+		{"host case and explicit HTTPS port", "https://example.com", "https://EXAMPLE.COM:443/next", false},
+		{"numeric HTTPS port", "https://example.com", "https://example.com:00443/next", false},
+		{"default HTTP port", "http://example.com", "http://example.com:80/next", false},
+		{"IDNA spelling", "https://bücher.example", "https://xn--bcher-kva.example/next", false},
+		{"different IDNA authority", "https://bücher.example", "https://xn--caf-dma.example/next", true},
+		{"IPv6 spelling", "http://[::1]", "http://[0:0:0:0:0:0:0:1]/next", false},
+		{"different port", "https://example.com", "https://example.com:8443/next", true},
+		{"different host", "https://example.com", "https://other.example.com/next", true},
+		{"scheme upgrade", "http://example.com", "https://example.com/next", true},
 	} {
-		t.Run(tc.url, func(t *testing.T) {
-			target, err := url.Parse(tc.url)
+		t.Run(tc.name, func(t *testing.T) {
+			origin, err := http.NewRequest(http.MethodGet, tc.origin, nil)
 			require.NoError(t, err)
-			err = sameOriginRedirect(&http.Request{URL: target}, []*http.Request{origin})
-			if tc.allowed {
-				require.NoError(t, err)
+			origin.Header.Set("Accept", "application/json")
+			target, err := url.Parse(tc.next)
+			require.NoError(t, err)
+			err = scanner.client.CheckRedirect(&http.Request{URL: target}, []*http.Request{origin})
+			if tc.stop {
+				require.ErrorIs(t, err, http.ErrUseLastResponse)
 			} else {
-				require.ErrorContains(t, err, "cross-origin")
+				require.NoError(t, err)
 			}
 		})
 	}
 
+	origin, err := http.NewRequest(http.MethodGet, "https://example.com", nil)
+	require.NoError(t, err)
 	via := make([]*http.Request, 10)
 	for i := range via {
 		via[i] = origin
 	}
-	require.ErrorContains(t, sameOriginRedirect(origin, via), "10 redirects")
+	require.ErrorContains(t, scanner.client.CheckRedirect(origin, via), "10 redirects")
+}
+
+func TestSameOriginRedirect_ProxyRoute(t *testing.T) {
+	origin, err := http.NewRequest(http.MethodGet, "https://origin.example/start", nil)
+	require.NoError(t, err)
+	origin.Header.Set("Accept", "application/json")
+	next, err := http.NewRequest(http.MethodGet, "https://origin.example:443/next", nil)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name          string
+		originProxy   string
+		redirectProxy string
+		wantErr       error
+	}{
+		{"direct to proxy", "", "proxy-one.example:3128", http.ErrUseLastResponse},
+		{"different proxy", "proxy-one.example:3128", "proxy-two.example:3128", http.ErrUseLastResponse},
+		{"same proxy", "proxy-one.example:3128", "proxy-one.example:3128", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scanner := NewScanner(func(s *Scanner) {
+				s.client.Transport = &http.Transport{
+					Proxy: func(req *http.Request) (*url.URL, error) {
+						host := tc.originProxy
+						if req.URL.Port() != "" {
+							host = tc.redirectProxy
+						}
+						if host == "" {
+							return nil, nil
+						}
+						return &url.URL{Scheme: "http", Host: host}, nil
+					},
+				}
+			})
+			require.ErrorIs(t, scanner.client.CheckRedirect(next, []*http.Request{origin}), tc.wantErr)
+		})
+	}
 }
 
 func TestNewScanner(t *testing.T) {
